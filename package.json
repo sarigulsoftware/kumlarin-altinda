@@ -1,0 +1,31 @@
+{
+  "name": "kumlarin-altinda",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Kumların Altında - İki Kişilik Asimetrik Eşli (Co-op) Bulmaca ve İletişim Oyunu",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "server": "node server/lanServer.js",
+    "start": "node server/lanServer.js",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview --host"
+  },
+  "dependencies": {
+    "peerjs": "^1.5.5",
+    "qrcode": "^1.5.4",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/qrcode": "^1.5.5",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@types/ws": "^8.5.13",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "~5.6.2",
+    "vite": "^6.0.5"
+  }
+}

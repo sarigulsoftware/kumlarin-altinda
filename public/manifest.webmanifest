@@ -1,0 +1,20 @@
+{
+  "name": "Kumların Altında (Under the Sands)",
+  "short_name": "Kumların Altında",
+  "description": "İki kişilik asimetrik eşli Antik Mısır bulmaca ve telsiz iletişim oyunu.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#120E0A",
+  "theme_color": "#120E0A",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
+
