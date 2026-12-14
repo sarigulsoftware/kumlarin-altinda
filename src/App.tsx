@@ -268,7 +268,7 @@ const PlayerSessionViewport: React.FC<PlayerSessionViewportProps> = ({
 
   const dispatchAction = useCallback(
     (action: GameAction) => {
-      soundEffects.unlockAudio();
+      walkieManager.unlockPlayback();
 
       if (playerId === 'PLAYER_A') {
         const result = applyGameAction(stateRef.current, 'PLAYER_A', action);

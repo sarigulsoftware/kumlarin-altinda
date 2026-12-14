@@ -12,10 +12,15 @@ export interface WalkieStateSnapshot {
   errorMessage?: string;
 }
 
+const ONLINE_ICE_SERVERS: RTCIceServer[] = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+];
+
 /**
  * Sıfır Harici Sunucu Bağımlılıklı WebRTC P2P Bas-Konuş (Walkie-Talkie) Yöneticisi.
- * SDP Offer/Answer ve ICE adayları mevcut INetworkTransport üzerinden taşınır;
- * iceServers boş dizi olduğu için aynı Wi-Fi / Hotspot ağında internet olmadan dahi ses iletir.
+ * SDP Offer/Answer ve ICE adayları mevcut INetworkTransport üzerinden düz JSON olarak taşınır.
  */
 export class WalkieTalkieManager {
   private readonly localPlayer: PlayerId;
@@ -24,9 +29,11 @@ export class WalkieTalkieManager {
 
   private pc: RTCPeerConnection | null = null;
   private localStream: MediaStream | null = null;
+  private remoteStream: MediaStream | null = null;
   private remoteAudioEl: HTMLAudioElement | null = null;
   private pendingCandidates: RTCIceCandidateInit[] = [];
   private unsubTransport: (() => void) | null = null;
+  private isNegotiating = false;
 
   private state: WalkieStateSnapshot = {
     micPermission: 'IDLE',
@@ -42,11 +49,14 @@ export class WalkieTalkieManager {
     this.remotePlayer = localPlayer === 'PLAYER_A' ? 'PLAYER_B' : 'PLAYER_A';
     this.transport = transport;
 
+    this.ensureAudioElement();
+
     this.unsubTransport = this.transport.onEvent((event) => {
       if (event.type === 'PTT_STATE' && event.sender === this.remotePlayer) {
         if (event.speaking !== this.state.peerSpeaking) {
           if (event.speaking) {
             soundEffects.playPttOpen();
+            this.tryPlayRemoteAudio();
           } else {
             soundEffects.playPttClose();
           }
@@ -62,6 +72,31 @@ export class WalkieTalkieManager {
         void this.handleSignal(event.signal);
       }
     });
+  }
+
+  private ensureAudioElement(): HTMLAudioElement | null {
+    if (typeof document === 'undefined') return null;
+    if (this.remoteAudioEl) return this.remoteAudioEl;
+
+    const audio = document.createElement('audio');
+    audio.autoplay = true;
+    audio.setAttribute('playsinline', 'true');
+    audio.setAttribute('webkit-playsinline', 'true');
+    audio.style.display = 'none';
+    document.body.appendChild(audio);
+    this.remoteAudioEl = audio;
+    return audio;
+  }
+
+  private tryPlayRemoteAudio(): void {
+    const audio = this.ensureAudioElement();
+    if (!audio) return;
+    if (this.remoteStream && audio.srcObject !== this.remoteStream) {
+      audio.srcObject = this.remoteStream;
+    }
+    if (audio.srcObject) {
+      void audio.play().catch(() => {});
+    }
   }
 
   private updateState(patch: Partial<WalkieStateSnapshot>): void {
@@ -103,47 +138,44 @@ export class WalkieTalkieManager {
     }
 
     const iceServers: RTCIceServer[] =
-      this.transport.mode === 'ONLINE_CLOUD'
-        ? [
-            { urls: 'stun:stun.l.google.com:19302' },
-            { urls: 'stun:stun1.l.google.com:19302' },
-          ]
-        : [];
+      this.transport.mode === 'ONLINE_CLOUD' ? ONLINE_ICE_SERVERS : [];
     const pc = new RTCPeerConnection({ iceServers });
     this.pc = pc;
 
     pc.onicecandidate = (ev) => {
       if (ev.candidate) {
+        // iOS Safari ve PeerJS serileştirmesi için düz JSON nesnesi gönder
         this.sendSignal({
           kind: 'ICE',
-          candidate: ev.candidate.toJSON(),
+          candidate: {
+            candidate: ev.candidate.candidate,
+            sdpMid: ev.candidate.sdpMid,
+            sdpMLineIndex: ev.candidate.sdpMLineIndex,
+            usernameFragment: ev.candidate.usernameFragment,
+          },
         });
       }
     };
 
-    pc.onconnectionstatechange = () => {
+    const syncConnState = () => {
       const connected =
-        pc.connectionState === 'connected' || pc.iceConnectionState === 'connected';
+        pc.connectionState === 'connected' ||
+        pc.iceConnectionState === 'connected' ||
+        pc.iceConnectionState === 'completed';
       this.updateState({ rtcConnected: connected });
     };
 
-    pc.oniceconnectionstatechange = () => {
-      const connected =
-        pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed';
-      this.updateState({ rtcConnected: connected });
-    };
+    pc.onconnectionstatechange = syncConnState;
+    pc.oniceconnectionstatechange = syncConnState;
 
     pc.ontrack = (ev) => {
-      const [stream] = ev.streams;
-      if (!stream) return;
-      if (!this.remoteAudioEl) {
-        const audio = document.createElement('audio');
-        audio.autoplay = true;
-        audio.setAttribute('playsinline', 'true');
-        this.remoteAudioEl = audio;
+      const stream = ev.streams[0] ?? new MediaStream([ev.track]);
+      this.remoteStream = stream;
+      const audio = this.ensureAudioElement();
+      if (audio) {
+        audio.srcObject = stream;
+        void audio.play().catch(() => {});
       }
-      this.remoteAudioEl.srcObject = stream;
-      void this.remoteAudioEl.play().catch(() => {});
     };
 
     if (this.localStream) {
@@ -163,6 +195,7 @@ export class WalkieTalkieManager {
    */
   public async ensureMicrophoneReady(): Promise<boolean> {
     soundEffects.unlockAudio();
+    this.tryPlayRemoteAudio();
 
     // Tek ekranda yan yana (Split-Screen Debug) modunda aynı cihazda yankı olmaması için simüle telsiz
     if (this.transport.mode === 'LOCAL_DEBUG_SPLIT') {
@@ -183,7 +216,6 @@ export class WalkieTalkieManager {
       !navigator.mediaDevices ||
       typeof navigator.mediaDevices.getUserMedia !== 'function'
     ) {
-      // HTTP LAN ortamında tarayıcı getUserMedia kısıtı varsa görsel/bip PTT yine çalışır
       this.updateState({
         micPermission: 'UNSUPPORTED',
         errorMessage:
@@ -221,11 +253,15 @@ export class WalkieTalkieManager {
             .find((s) => s.track?.kind === 'audio' || !s.track);
           if (audioSender && typeof audioSender.replaceTrack === 'function') {
             await audioSender.replaceTrack(audioTrack);
-            if (pc.connectionState !== 'connected' && pc.signalingState === 'stable') {
-              await this.initiateOffer();
-            }
           } else {
             pc.addTrack(audioTrack, stream);
+          }
+          // Eğer henüz bağlı değilse müzakereyi tetikle
+          if (
+            pc.connectionState !== 'connected' &&
+            pc.iceConnectionState !== 'connected' &&
+            pc.signalingState === 'stable'
+          ) {
             await this.initiateOffer();
           }
         }
@@ -243,7 +279,10 @@ export class WalkieTalkieManager {
 
   private async initiateOffer(): Promise<void> {
     const pc = this.ensurePeerConnection();
-    if (!pc) return;
+    if (!pc || this.isNegotiating) return;
+    if (pc.signalingState !== 'stable') return;
+
+    this.isNegotiating = true;
     try {
       const offer = await pc.createOffer({
         offerToReceiveAudio: true,
@@ -251,10 +290,15 @@ export class WalkieTalkieManager {
       await pc.setLocalDescription(offer);
       this.sendSignal({
         kind: 'OFFER',
-        sdp: offer,
+        sdp: {
+          type: offer.type,
+          sdp: offer.sdp,
+        },
       });
     } catch {
       // Eş zamanlı offer çakışmalarında sessizce devam et
+    } finally {
+      this.isNegotiating = false;
     }
   }
 
@@ -268,18 +312,32 @@ export class WalkieTalkieManager {
       if (signal.kind === 'READY_FOR_AUDIO') {
         if (this.localPlayer === 'PLAYER_A') {
           await this.initiateOffer();
+        } else {
+          // PLAYER_A daha geç mount olduysa, PLAYER_B hazır olduğunu tekrar bildirsin
+          this.sendSignal({ kind: 'READY_FOR_AUDIO' });
         }
         return;
       }
 
       if (signal.kind === 'OFFER') {
+        // Polite peer (PLAYER_B) çakışma durumunda kendi teklifini geri çeker
+        if (pc.signalingState !== 'stable') {
+          if (this.localPlayer === 'PLAYER_A') {
+            return;
+          }
+          await pc.setLocalDescription({ type: 'rollback' });
+        }
+
         await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
         await this.flushPendingIce();
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
         this.sendSignal({
           kind: 'ANSWER',
-          sdp: answer,
+          sdp: {
+            type: answer.type,
+            sdp: answer.sdp,
+          },
         });
         return;
       }
@@ -322,6 +380,7 @@ export class WalkieTalkieManager {
 
     soundEffects.unlockAudio();
     soundEffects.playPttOpen();
+    this.tryPlayRemoteAudio();
 
     if (this.state.micPermission === 'IDLE') {
       await this.ensureMicrophoneReady();
@@ -331,10 +390,6 @@ export class WalkieTalkieManager {
       for (const track of this.localStream.getAudioTracks()) {
         track.enabled = true;
       }
-    }
-
-    if (this.remoteAudioEl) {
-      void this.remoteAudioEl.play().catch(() => {});
     }
 
     this.updateState({ isTransmitting: true });
@@ -366,6 +421,11 @@ export class WalkieTalkieManager {
     });
   }
 
+  public unlockPlayback(): void {
+    soundEffects.unlockAudio();
+    this.tryPlayRemoteAudio();
+  }
+
   public announceReady(): void {
     if (this.transport.mode === 'LOCAL_DEBUG_SPLIT') return;
     this.ensurePeerConnection();
@@ -390,8 +450,9 @@ export class WalkieTalkieManager {
     }
     if (this.remoteAudioEl) {
       this.remoteAudioEl.srcObject = null;
+      this.remoteAudioEl.remove();
       this.remoteAudioEl = null;
     }
+    this.remoteStream = null;
   }
 }
-
